@@ -1,0 +1,64 @@
+name: Device request
+description: A device you would like to use with HomeSM.
+labels: [device]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Tell us about the device and, above all, where public information about it can be found.
+
+        A device that needs no code is added as a device description, which is data. If you know how the device talks, you can write one yourself: see [device descriptions](https://github.com/homesm/homesm/blob/main/docs/contracts/device-descriptions.md) and submit it to [homesm-marketplace](https://github.com/homesm/homesm-marketplace).
+  - type: input
+    id: maker
+    attributes:
+      label: Maker
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The model number printed on the device or its box, not only the name it is sold under.
+    validations:
+      required: true
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How it connects
+      options:
+        - Zigbee
+        - Z-Wave
+        - Matter
+        - Thread
+        - Bluetooth
+        - Wi-Fi or Ethernet, on the home network
+        - Only through its maker's cloud
+        - Something else, or I am not sure
+    validations:
+      required: true
+  - type: textarea
+    id: wanted
+    attributes:
+      label: What it should do
+      description: What you want to see from it (its state, its readings) and what you want to tell it to do.
+    validations:
+      required: true
+  - type: textarea
+    id: information
+    attributes:
+      label: Public information
+      description: Links to the maker's page, the manual, a published description of how it talks, or an open project that already supports it.
+  - type: dropdown
+    id: testing
+    attributes:
+      label: Can you test it
+      options:
+        - I have the device and can try a test build
+        - I have the device but cannot try a test build
+        - I do not have the device
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else

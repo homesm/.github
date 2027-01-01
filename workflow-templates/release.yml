@@ -1,0 +1,29 @@
+# Releases a tag: builds through this repository's own script, writes SHA-512
+# sums, creates build provenance and publishes a GitHub Release. The steps are
+# the organisation's shared release:
+# https://github.com/homesm/.github/blob/main/docs/workflows.md
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  release:
+    # The shared release needs exactly these four.
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: homesm/.github/.github/workflows/release.yml@main
+    with:
+      # This repository's own script; it fills the folder named by "dist".
+      build-command: sh packaging/dist.sh
+      dist: out/dist
+      # beta marks the release as a pre-release, stable does not.
+      channel: beta
+      # true also publishes ghcr.io/homesm/<this repository's name>.
+      image: false

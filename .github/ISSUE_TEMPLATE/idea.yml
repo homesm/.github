@@ -1,0 +1,56 @@
+name: Idea
+description: A change or an addition you would like to see.
+labels: [idea]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Start with the problem, not with the solution: what you are trying to do tells us more than a feature's name.
+
+        Two things are settled and are not open as ideas. HomeSM has no script language: rules are built in its editor, and someone who wants to program writes a module. And HomeSM is its own system, not compatible with Home Assistant. [What HomeSM is and for whom](https://github.com/homesm/homesm/blob/main/docs/vision.md) says more.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The situation at home, or in your work on the system, and what stops you today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: The idea
+      description: What the system should do instead. Say what a person would see and do.
+    validations:
+      required: true
+  - type: textarea
+    id: other-ways
+    attributes:
+      label: Other ways you considered
+      description: What you tried or thought of, and why it falls short.
+  - type: dropdown
+    id: part
+    attributes:
+      label: The part it touches
+      options:
+        - The home screen and the web UI
+        - Rules and automations
+        - Devices and modules
+        - The marketplace
+        - Installing and updating
+        - The phone apps
+        - HomeSM Remote Link and access from away
+        - AI assistants
+        - Building and contributing
+        - Something else, or I am not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: help
+    attributes:
+      label: Would you work on it
+      options:
+        - Yes, I would open a pull request
+        - Yes, with some guidance
+        - No
+    validations:
+      required: true

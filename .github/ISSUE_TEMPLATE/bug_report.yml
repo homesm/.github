@@ -1,0 +1,70 @@
+name: Bug report
+description: Something does not work as the documents say it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Two things first:
+
+        - A security problem is never reported here. Use the private channel in the [security policy](https://github.com/homesm/.github/blob/main/SECURITY.md).
+        - Remove passwords, tokens, your home's address and people's names from everything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      description: The shortest list of steps that shows the problem.
+      placeholder: |
+        1. Open ...
+        2. Press ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The version and build that Settings › About shows, or the release or image tag you installed.
+    validations:
+      required: true
+  - type: dropdown
+    id: installed
+    attributes:
+      label: How it is installed
+      options:
+        - Docker
+        - A package for Debian, Ubuntu or Raspberry Pi OS
+        - A Linux archive
+        - Windows
+        - An SMHUB or a similar hub
+        - Built from source
+        - Does not apply
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, if one is involved
+      description: Its maker and model, and how it connects (Zigbee, Z-Wave, Matter, Thread, Bluetooth, the home network).
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: The lines around the moment it went wrong. They are shown as plain text.
+      render: text
+  - type: checkboxes
+    id: before-sending
+    attributes:
+      label: Before you send
+      options:
+        - label: I looked for an existing report of the same problem.
+          required: true
+        - label: This is not a security problem.
+          required: true

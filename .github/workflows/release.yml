@@ -1,0 +1,421 @@
+# The shared release. It builds through the calling repository's own script,
+# writes SHA-512 sums, creates build provenance, publishes a GitHub Release
+# and, when asked, one image for x86-64 and ARM64 at ghcr.io/homesm/<name>.
+# Inputs, permissions and the calling lines: docs/workflows.md
+name: release
+
+on:
+  workflow_call:
+    inputs:
+      build-command:
+        description: "The calling repository's own script that builds the release files into the folder named by 'dist'"
+        required: true
+        type: string
+      dist:
+        description: "The folder the build fills; every file directly in it becomes a release file"
+        required: false
+        type: string
+        default: out/dist
+      prebuilt-artifact:
+        description: "What earlier jobs of the calling workflow uploaded, such as programs built on another machine: an artifact's name, or a pattern for several (prebuilt-*). Their files are put in the folder named by 'prebuilt-path' before the build command runs"
+        required: false
+        type: string
+        default: ""
+      prebuilt-path:
+        description: "The folder, in the repository's checkout, that the files of 'prebuilt-artifact' are put in"
+        required: false
+        type: string
+        default: out/prebuilt
+      tag:
+        description: "The tag to release; left out, the tag that started the run"
+        required: false
+        type: string
+        default: ""
+      channel:
+        description: "The channel the release goes to: dev, beta or stable"
+        required: false
+        type: string
+        default: beta
+      notes-file:
+        description: "A file in the repository with the release notes; left out, GitHub writes them from the merged pull requests"
+        required: false
+        type: string
+        default: ""
+      notes-since:
+        description: "The tag of the release after which GitHub's notes begin; left out, GitHub takes the release before this one"
+        required: false
+        type: string
+        default: ""
+      image:
+        description: "Also publish one image for x86-64 and ARM64 to ghcr.io"
+        required: false
+        type: boolean
+        default: false
+      image-name:
+        description: "The image's name after ghcr.io/<organisation>/; left out, the repository's name"
+        required: false
+        type: string
+        default: ""
+      dockerfile:
+        description: "The Dockerfile the image is built from, with the repository's root as its context"
+        required: false
+        type: string
+        default: Dockerfile
+      runs-on:
+        description: "The runner the build runs on"
+        required: false
+        type: string
+        default: ubuntu-24.04
+      timeout-minutes:
+        description: "Minutes after which the build is stopped"
+        required: false
+        type: number
+        default: 120
+    outputs:
+      tag:
+        description: "The tag that was released"
+        value: ${{ jobs.publish.outputs.tag }}
+      image:
+        description: "The image's name without a tag; empty when no image was asked for"
+        value: ${{ jobs.publish.outputs.image }}
+      image-digest:
+        description: "The image's checksum (sha256:...); empty when no image was asked for"
+        value: ${{ jobs.publish.outputs.image-digest }}
+
+# Exactly what publishing needs. The calling job must grant the same four.
+# The jobs that run the repository's own code narrow them further.
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+
+# One release of a tag at a time; a second one waits and then stops at its
+# first step, on the release that exists.
+concurrency:
+  group: shared-release-${{ github.repository }}-${{ inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Runs the repository's own build with a token that can only read.
+  build:
+    name: build
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      image: ${{ steps.plan.outputs.image }}
+    steps:
+      - name: Settle the tag, the channel and the image's name
+        id: plan
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          CHANNEL: ${{ inputs.channel }}
+          IMAGE_NAME: ${{ inputs.image-name }}
+          API_TOKEN: ${{ github.token }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ]; then
+            if [ "$GITHUB_REF_TYPE" != tag ]; then
+              echo "::error::No tag to release: start the release from a tag, or pass the input 'tag'."
+              exit 1
+            fi
+            tag="$GITHUB_REF_NAME"
+          fi
+          # The tag also tags the image, so it must be a valid image tag.
+          if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}$ ]]; then
+            echo "::error::The tag '$tag' cannot tag an image: use letters, digits, '.', '_' and '-'."
+            exit 1
+          fi
+          case "$CHANNEL" in
+            dev | beta | stable) ;;
+            *)
+              echo "::error::The channel is '$CHANNEL'; it must be dev, beta or stable."
+              exit 1
+              ;;
+          esac
+          # A tag is released once. A run for a tag that has a release stops
+          # here, before anything is built or pushed, so the image of a
+          # published release is never replaced.
+          status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --header "Authorization: Bearer $API_TOKEN" \
+            --header "Accept: application/vnd.github+json" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$tag") || status=none
+          case "$status" in
+            404) ;;
+            200)
+              echo "::error::The tag '$tag' is already released, and a tag is released once. Release a change under a new tag."
+              exit 1
+              ;;
+            *)
+              echo "::error::Could not ask GitHub whether '$tag' is already released (answer: $status)."
+              exit 1
+              ;;
+          esac
+          name="${IMAGE_NAME:-${GITHUB_REPOSITORY#*/}}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${name,,}"
+          {
+            echo "tag=$tag"
+            echo "image=$image"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.plan.outputs.tag }}
+          persist-credentials: false
+
+      - name: Put the earlier jobs' files where the build takes them
+        if: ${{ inputs.prebuilt-artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.prebuilt-artifact }}
+          path: ${{ inputs.prebuilt-path }}
+          merge-multiple: true
+
+      - name: Build through the repository's own script
+        env:
+          BUILD_COMMAND: ${{ inputs.build-command }}
+          RELEASE_TAG: ${{ steps.plan.outputs.tag }}
+        run: bash -eo pipefail -c "$BUILD_COMMAND"
+
+      - name: Collect the release files and write their SHA-512 sums
+        env:
+          DIST: ${{ inputs.dist }}
+        run: |
+          if [ ! -d "$DIST" ]; then
+            echo "::error::The build left no folder '$DIST'."
+            exit 1
+          fi
+          out="$RUNNER_TEMP/release-files"
+          mkdir -p "$out"
+          # Files directly in the folder; hidden files, folders and an older
+          # sums file stay behind.
+          find "$DIST" -maxdepth 1 -type f ! -name '.*' ! -name SHA512SUMS ! -name SHA256SUMS -exec cp -- {} "$out/" \;
+          cd "$out"
+          export LC_ALL=C
+          shopt -s nullglob
+          files=(*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::The build left no file in '$DIST'."
+            exit 1
+          fi
+          sha512sum -- "${files[@]}" > "$RUNNER_TEMP/SHA512SUMS"
+          mv "$RUNNER_TEMP/SHA512SUMS" SHA512SUMS
+          cat SHA512SUMS
+
+      - name: Hand the release files to the publishing job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: ${{ runner.temp }}/release-files
+          if-no-files-found: error
+          retention-days: 7
+
+  # Builds the image on a machine of each architecture, from the release
+  # files, and pushes it under a tag of its own (<tag>-amd64, <tag>-arm64).
+  # It runs the repository's Dockerfile and may push packages, nothing else.
+  image:
+    name: image (${{ matrix.arch }})
+    if: ${{ inputs.image }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.build.outputs.tag }}
+          persist-credentials: false
+
+      - name: Put the release files where the build left them
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: ${{ inputs.dist }}
+
+      - name: Sign in to ghcr.io
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and push the image for this architecture
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          TAG: ${{ needs.build.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+          DOCKERFILE: ${{ inputs.dockerfile }}
+        run: |
+          revision=$(git rev-parse HEAD)
+          docker buildx build \
+            --platform "linux/$ARCH" \
+            --provenance=false \
+            --sbom=false \
+            --file "$DOCKERFILE" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$revision" \
+            --label "org.opencontainers.image.version=$TAG" \
+            --tag "$IMAGE:$TAG-$ARCH" \
+            --load \
+            .
+          docker push "$IMAGE:$TAG-$ARCH"
+
+  # The only job that may write the repository's contents and sign: it runs
+  # none of the repository's code.
+  publish:
+    name: publish
+    needs: [build, image]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.image.result == 'success' || needs.image.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      tag: ${{ needs.build.outputs.tag }}
+      image: ${{ steps.manifest.outputs.image }}
+      image-digest: ${{ steps.manifest.outputs.digest }}
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+      TAG: ${{ needs.build.outputs.tag }}
+      CHANNEL: ${{ inputs.channel }}
+    steps:
+      - name: Check out the tag, for the release notes
+        if: ${{ inputs.notes-file != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.build.outputs.tag }}
+          path: source
+          persist-credentials: false
+
+      - name: Fetch the release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: release-files
+
+      - name: Check the files against their sums
+        working-directory: release-files
+        run: sha512sum --check --strict SHA512SUMS
+
+      # GitHub has provenance for every public repository, and for a private one
+      # only on its Enterprise plan. A private repository is released without.
+      # Without an answer the release stops: a public one never goes without.
+      - name: Ask GitHub whether the repository is public
+        id: repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility) || visibility=""
+          case "$visibility" in
+            public) ;;
+            private | internal)
+              echo "$TAG is released without build provenance: GitHub makes it for public repositories, and this one is $visibility. SHA512SUMS has the sums of the files." >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            *)
+              echo "::error::Could not ask GitHub whether $GITHUB_REPOSITORY is public."
+              exit 1
+              ;;
+          esac
+          echo "visibility=$visibility" >> "$GITHUB_OUTPUT"
+
+      # Provenance names each file by its SHA-256, the digest GitHub's
+      # attestations take; the list is made here for it and is not published.
+      - name: List the release files' SHA-256 for their provenance
+        if: ${{ steps.repository.outputs.visibility == 'public' }}
+        working-directory: release-files
+        run: |
+          export LC_ALL=C
+          shopt -s nullglob
+          files=()
+          for file in *; do
+            [ "$file" = SHA512SUMS ] || files+=("$file")
+          done
+          sha256sum -- "${files[@]}" > "$RUNNER_TEMP/provenance-sha256"
+
+      - name: Create build provenance for the release files
+        if: ${{ steps.repository.outputs.visibility == 'public' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/provenance-sha256
+
+      - name: Sign in to ghcr.io
+        if: ${{ inputs.image }}
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Join the two architectures into one image
+        id: manifest
+        if: ${{ inputs.image }}
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:$TAG" "$IMAGE:$TAG-amd64" "$IMAGE:$TAG-arm64"
+          digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | jq -r '.digest')
+          case "$digest" in
+            sha256:*) ;;
+            *)
+              echo "::error::Could not read the checksum of $IMAGE:$TAG."
+              exit 1
+              ;;
+          esac
+          {
+            echo "image=$IMAGE"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
+
+      # No storage record: it would need a fifth permission,
+      # artifact-metadata: write.
+      - name: Create build provenance for the image
+        if: ${{ inputs.image && steps.repository.outputs.visibility == 'public' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.build.outputs.image }}
+          subject-digest: ${{ steps.manifest.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES_FILE: ${{ inputs.notes-file }}
+          NOTES_SINCE: ${{ inputs.notes-since }}
+        run: |
+          arguments=(--repo "$GITHUB_REPOSITORY" --title "$TAG" --verify-tag)
+          # dev and beta are marked as pre-releases, a stable release is not.
+          if [ "$CHANNEL" != stable ]; then
+            arguments+=(--prerelease)
+          fi
+          if [ -n "$NOTES_FILE" ]; then
+            arguments+=(--notes-file "source/$NOTES_FILE")
+          else
+            arguments+=(--generate-notes)
+            [ -z "$NOTES_SINCE" ] || arguments+=(--notes-start-tag "$NOTES_SINCE")
+          fi
+          gh release create "$TAG" "${arguments[@]}" release-files/*
+
+      # Last, so that a channel never points at a release that is not complete.
+      # A stable release is the newest on beta too.
+      - name: Point the channel's tag at the image
+        if: ${{ inputs.image }}
+        run: |
+          tags=(--tag "$IMAGE:$CHANNEL")
+          [ "$CHANNEL" != stable ] || tags+=(--tag "$IMAGE:beta")
+          docker buildx imagetools create "${tags[@]}" "$IMAGE:$TAG"
