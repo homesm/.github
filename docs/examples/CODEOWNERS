@@ -1,0 +1,19 @@
+# Who is asked to review a change. Copy this file to .github/CODEOWNERS.
+#
+# Each line is a path and the owners of what is under it. The last line that
+# matches a file decides, so the general line comes first. With "Require
+# review from Code Owners" set on main, a pull request needs the approval of
+# an owner of every file it changes.
+
+# Everything, unless a later line says otherwise.
+*                     @homesm/maintainers
+
+# The workflows decide what CI may do with the repository's token, and the
+# contracts are what every other part is built against. They are named here
+# so that a change to their owners is one line.
+/.github/             @homesm/maintainers
+/contracts/           @homesm/maintainers
+/docs/contracts/      @homesm/maintainers
+
+# In the two repositories of HomeSM Remote Link's servers the one line is:
+# *                   @homesm/remote-link

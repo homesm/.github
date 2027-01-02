@@ -1,0 +1,16 @@
+# This repository's own check, run through the shared check it holds.
+name: self-check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+    with:
+      command: sh tools/check.sh

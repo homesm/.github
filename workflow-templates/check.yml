@@ -1,0 +1,19 @@
+# Checks every pull request and every push to the main branch with this
+# repository's own check command. The steps are the organisation's shared
+# check: https://github.com/homesm/.github/blob/main/docs/workflows.md
+name: check
+
+on:
+  pull_request:
+  push:
+    branches: [$default-branch]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: homesm/.github/.github/workflows/check.yml@main
+    with:
+      # This repository's one check command, run from its root.
+      command: sh tools/check.sh

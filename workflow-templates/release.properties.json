@@ -1,0 +1,6 @@
+{
+  "name": "HomeSM release",
+  "description": "Builds a tag through this repository's own script and publishes it with SHA-512 sums and build provenance, through the organisation's shared release.",
+  "iconName": "octicon rocket",
+  "categories": ["Deployment"]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "HomeSM check",
+  "description": "Checks pull requests and pushes with this repository's own check command, through the organisation's shared check.",
+  "iconName": "octicon check-circle",
+  "categories": ["Continuous integration"]
+}

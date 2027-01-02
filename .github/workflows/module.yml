@@ -1,0 +1,317 @@
+# The shared release of a program HomeSM brings along (zeesm, zwsm, mtsm, thsm,
+# tssm), under a number of its own: 0.9.0-dev.1 for a merge whose check passed,
+# 0.9.0-beta.1 when somebody asks for a beta, 0.9.0 when somebody asks for a
+# stable release. It tags the commit, builds the program for every machine, each
+# on a machine of its own, and releases them through the shared release.
+# HomeSM's packages take its betas and stable versions from there. A program that
+# also runs on its own is built for that too, in the same release, and offered to
+# its installations.
+# Inputs, permissions and the calling lines: docs/workflows.md
+name: module
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: "The program's name, as its Cargo.toml has it"
+        required: true
+        type: string
+      timeout-minutes:
+        description: "Minutes after which the build for one machine is stopped"
+        required: false
+        type: number
+        default: 180
+      app-targets:
+        description: "For a program that also runs on its own: a JSON list of what its own script .github/app.sh builds for that, such as [\"x86_64-linux-musl\"]; each on a machine of its own. The release is then offered to these installations, in the lists of the branch updates"
+        required: false
+        type: string
+        default: "[]"
+      app-timeout-minutes:
+        description: "Minutes after which one build of .github/app.sh is stopped"
+        required: false
+        type: number
+        default: 300
+      channel:
+        description: "For a run a person starts: beta or stable"
+        required: false
+        type: string
+        default: ""
+      build:
+        description: "For a run a person starts: the build it is made of, by its number or commit; left out: for a beta the newest on dev, for stable the newest beta that is not stable yet, or else the newest on dev"
+        required: false
+        type: string
+        default: ""
+      dry-run:
+        description: "Say what would be released, and release nothing"
+        required: false
+        type: boolean
+        default: false
+    outputs:
+      tag:
+        description: "The tag that was released; empty when nothing was"
+        value: ${{ jobs.release.outputs.tag }}
+
+# What the shared release needs, which the calling job grants. The jobs that
+# run the repository's own code narrow them.
+permissions:
+  contents: write
+  packages: write
+  id-token: write
+  attestations: write
+  issues: read
+
+# Merges are built one after the other; of those that wait only the newest is
+# kept. A beta or a stable release that somebody asked for waits for no merge,
+# and none takes its place.
+concurrency:
+  group: shared-module-${{ github.repository }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Settles what is built: the number and its tag, the commit and the machines.
+  # A run that failed is started again and finds its tag there: it keeps its
+  # number.
+  plan:
+    name: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # To make the tag.
+      contents: write
+      # To look for the label blocks-release.
+      issues: read
+    outputs:
+      channel: ${{ steps.plan.outputs.channel }}
+      commit: ${{ steps.plan.outputs.commit }}
+      previous: ${{ steps.plan.outputs.previous }}
+      targets: ${{ steps.targets.outputs.targets }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Check the program's name
+        env:
+          NAME: ${{ inputs.name }}
+        run: |
+          if ! [[ "$NAME" =~ ^[a-z][a-z0-9]{1,15}$ ]]; then
+            echo "::error::The input 'name' is '$NAME': a program's name is 2 to 16 lower-case letters and digits."
+            exit 1
+          fi
+
+      - name: Check out what gives the number
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: homesm/.github
+          path: shared
+          persist-credentials: false
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Decide, and tag the commit
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          CHECKED_EVENT: ${{ github.event.workflow_run.event }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          CHANNEL: ${{ github.event_name == 'workflow_run' && 'dev' || inputs.channel }}
+          COMMIT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || inputs.build }}
+          DRY_RUN: ${{ inputs.dry-run }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::A release is made from main, not from $REF."
+            exit 1
+          fi
+          # Only a check that passed for a push to main leads to a build on dev.
+          if [ "$EVENT" = workflow_run ] && { [ "$CHECKED_EVENT" != push ] || [ "$CONCLUSION" != success ]; }; then
+            echo "::error::This run was not started by a check that passed for a push to main."
+            exit 1
+          fi
+          if [ "$EVENT" != workflow_run ] && [ "$CHANNEL" != beta ] && [ "$CHANNEL" != stable ]; then
+            echo "::error::The channel is '$CHANNEL'; a person asks for beta or stable, and dev is for merges."
+            exit 1
+          fi
+          arguments=("$CHANNEL")
+          [ -z "$COMMIT" ] || arguments+=(--commit "$COMMIT")
+          [ "$DRY_RUN" = false ] || arguments+=(--dry-run)
+          node shared/tools/release-plan.mjs "${arguments[@]}"
+
+      - name: Check out the merged commit
+        if: ${{ steps.plan.outputs.commit != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.plan.outputs.commit }}
+          path: module
+          persist-credentials: false
+
+      - name: List the machines it is built for
+        id: targets
+        if: ${{ steps.plan.outputs.commit != '' }}
+        run: |
+          kit=module/homesm-kit/packaging
+          if [ ! -f "$kit/module.sh" ]; then
+            echo "::error::The repository has no homesm-kit/packaging/module.sh, which builds the program."
+            exit 1
+          fi
+          # shellcheck source=/dev/null
+          . "$kit/module-targets.sh"
+          read -r -a targets <<< "$MODULE_TARGETS"
+          echo "targets=$(printf '%s\n' "${targets[@]}" | jq --raw-input . | jq --slurp --compact-output .)" >> "$GITHUB_OUTPUT"
+
+  # The program for each machine, with the repository's copy of HomeSM's build
+  # and a token that can only read.
+  build:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: ${{ needs.plan.outputs.commit != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: module
+          persist-credentials: false
+
+      - name: Make the builder image
+        run: sh module/homesm-kit/packaging/build-image.sh
+
+      # The builder runs as root, and git there reads no repository that
+      # belongs to someone else: the sources are given to root, and the script
+      # runs as root. It leaves the program, named for its machine; the licence
+      # texts of its libraries; and SOURCE, which says what it was built from.
+      # Both texts are the same on every machine.
+      - name: Build the program
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          sudo chown -R root:root module
+          sudo env "PATH=$PATH" "CARGO_BUILD_JOBS=$(nproc)" "MODULE_VERSION=${TAG#v}" \
+            sh module/homesm-kit/packaging/module.sh "$PWD/program" "$TARGET"
+          sudo chown -R "$(id -u):$(id -g)" program
+          rm program/SHA256SUMS
+          echo "version ${TAG#v}" >> program/SOURCE
+
+      - name: Hand it to the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ matrix.target }}
+          path: program
+          if-no-files-found: error
+          retention-days: 7
+
+  # The program for use on its own, with its repository's own script and a token
+  # that can only read.
+  app:
+    name: on its own, ${{ matrix.target }}
+    needs: plan
+    if: ${{ needs.plan.outputs.commit != '' && inputs.app-targets != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.app-timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        target: ${{ fromJSON(inputs.app-targets) }}
+    steps:
+      - name: Check out the merged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          path: module
+          persist-credentials: false
+
+      # As root, as for the builds above.
+      - name: Build the program
+        env:
+          NAME: ${{ inputs.name }}
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          mkdir program
+          sudo chown -R root:root module
+          sudo env "PATH=$PATH" "CARGO_BUILD_JOBS=$(nproc)" "MODULE_VERSION=${TAG#v}" \
+            sh module/.github/app.sh "$TARGET" "$PWD/program"
+          sudo chown -R "$(id -u):$(id -g)" program
+          # HomeSM and the lists tell these files from the programs by their name.
+          for file in program/*; do
+            case "${file##*/}" in
+              "$NAME-${TAG#v}-$TARGET".*) ;;
+              *)
+                echo "::error::.github/app.sh made '${file##*/}'; a file for $TARGET is named $NAME-${TAG#v}-$TARGET and its ending."
+                exit 1
+                ;;
+            esac
+          done
+
+      - name: Hand it to the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-app-${{ matrix.target }}
+          path: program
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [plan, build, app]
+    # A program that does not run on its own has no such build.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.app.result == 'success' || needs.app.result == 'skipped') }}
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: homesm/.github/.github/workflows/release.yml@main
+    with:
+      # The programs are built; the release only publishes them.
+      build-command: mkdir -p out/dist && cp out/programs/* out/dist/
+      dist: out/dist
+      tag: ${{ needs.plan.outputs.tag }}
+      channel: ${{ needs.plan.outputs.channel }}
+      notes-since: ${{ needs.plan.outputs.previous }}
+      prebuilt-artifact: program-*
+      prebuilt-path: out/programs
+
+  # Puts the release on the lists its installations read, which are files of the
+  # program's own repository, in the branch updates, and reads them back.
+  updates:
+    name: offer it to its installations
+    needs: [plan, release]
+    if: ${{ inputs.app-targets != '[]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      # To push the branch.
+      contents: write
+    steps:
+      - name: Check out what writes the lists
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: homesm/.github
+          persist-credentials: false
+
+      - name: Install Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+
+      - name: Write the lists, and read them as an installation does
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ inputs.name }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: node tools/updates.mjs "$TAG" "$COMMIT" "$NAME"

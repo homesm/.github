@@ -1,0 +1,78 @@
+# The shared check. A repository calls it in a few lines and names its own
+# check command; that command stays the thing that runs.
+# Inputs, permissions and the calling lines: docs/workflows.md
+name: check
+
+on:
+  workflow_call:
+    inputs:
+      command:
+        description: "The command that runs the calling repository's own check, from the repository's root"
+        required: true
+        type: string
+      name:
+        description: "A name for this call; needed only when one workflow calls the check more than once"
+        required: false
+        type: string
+        default: check
+      runs-on:
+        description: "The runner the check runs on"
+        required: false
+        type: string
+        default: ubuntu-24.04
+      timeout-minutes:
+        description: "Minutes after which the check is stopped"
+        required: false
+        type: number
+        default: 60
+      dependency-review:
+        description: "On a pull request, refuse a new dependency with a known vulnerability"
+        required: false
+        type: boolean
+        default: true
+
+# Read only: the check never writes, and a pull request from a fork gets no
+# more than this.
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the push before it. Runs that
+# do not belong to a pull request never stop each other.
+concurrency:
+  group: shared-check-${{ github.workflow }}-${{ inputs.name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: ${{ inputs.name }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The check command gets no token it could push with.
+          persist-credentials: false
+
+      - name: Run the repository's own check
+        env:
+          CHECK_COMMAND: ${{ inputs.command }}
+        run: bash -eo pipefail -c "$CHECK_COMMAND"
+
+  dependency-review:
+    name: dependency review
+    if: ${{ inputs.dependency-review && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Review the dependencies the pull request adds or changes
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
